@@ -106,12 +106,17 @@ export interface Report {
   generated_at: string;
 }
 
+/** Background indexing lifecycle (arq worker). */
+export type IndexingStatus = "pending" | "processing" | "indexed" | "failed";
+
 export interface TrainingContent {
   id: string;
   title: string;
   raw_content: string;
   content_type: string;
   is_embedded: boolean;
+  indexing_status: IndexingStatus;
+  indexing_error: string | null;
   chunk_metadata: { chunk_count?: number };
   created_at: string;
 }
