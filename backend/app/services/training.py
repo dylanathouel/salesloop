@@ -58,7 +58,7 @@ async def _chunk_and_embed(
         return chunks, None
 
 
-def _make_chunks(
+def make_chunks(
     content_id: uuid.UUID, chunks: list[str], embeddings: list[list[float]] | None
 ) -> list[TrainingChunk]:
     return [
@@ -102,7 +102,7 @@ async def create_training_content(
     db.add(content)
     await db.flush()
 
-    for chunk in _make_chunks(content.id, chunks, embeddings):
+    for chunk in make_chunks(content.id, chunks, embeddings):
         db.add(chunk)
 
     await db.commit()
@@ -128,7 +128,7 @@ async def update_training_content(
         await db.execute(
             delete(TrainingChunk).where(TrainingChunk.training_content_id == content.id)
         )
-        for chunk in _make_chunks(content.id, chunks, embeddings):
+        for chunk in make_chunks(content.id, chunks, embeddings):
             db.add(chunk)
         content.raw_content = data.content
         content.is_embedded = embeddings is not None

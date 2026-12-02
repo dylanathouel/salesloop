@@ -44,3 +44,17 @@ class EmbeddingUnavailableError(AppError):
     """Raised when the embedding provider is down or not configured."""
 
     status_code = 503
+
+
+class EmbeddingNotConfiguredError(EmbeddingUnavailableError):
+    """No embedding API key: a configuration problem, retrying is pointless.
+
+    Subclass of EmbeddingUnavailableError so existing callers that degrade
+    on any embedding outage (trainer retrieval) keep working unchanged.
+    """
+
+
+class QueueUnavailableError(AppError):
+    """Raised when a background job cannot be enqueued (Redis unreachable)."""
+
+    status_code = 503

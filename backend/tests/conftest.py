@@ -6,11 +6,12 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Awaitable, Callable, Generator
 from pathlib import Path
 
 import httpx
 import pytest
+from fpdf import FPDF
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
@@ -33,7 +34,10 @@ os.environ["DATABASE_URL"] = TEST_DATABASE_URL
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 
-from app.core.exceptions import EmbeddingUnavailableError  # noqa: E402
+from app.core.exceptions import (  # noqa: E402
+    EmbeddingNotConfiguredError,
+    EmbeddingUnavailableError,
+)
 from app.core.security import create_access_token, hash_password  # noqa: E402
 from app.database import async_session, engine  # noqa: E402
 from app.main import app  # noqa: E402
@@ -43,6 +47,7 @@ from app.models.user import User  # noqa: E402
 from app.services.llm.base import LLMMessage, LLMProvider, LLMResult  # noqa: E402
 from app.services.llm.dependency import get_llm_provider  # noqa: E402
 from app.services.rag.embeddings import EmbeddingProvider, get_embedding_provider  # noqa: E402
+from app.worker import index_training_content as index_training_content_job  # noqa: E402
 
 TEST_PASSWORD = "password123"
 # Hash once: bcrypt is intentionally slow
@@ -131,15 +136,19 @@ def fake_llm() -> Generator[FakeLLMProvider, None, None]:
 
 class FakeEmbeddingProvider(EmbeddingProvider):
     """Deterministic embeddings: keyword-count vectors, so similarity tests
-    are predictable. Set `fail = True` to simulate an outage."""
+    are predictable. Set `fail = True` to simulate an outage (temporary),
+    `not_configured = True` to simulate a missing API key (definitive)."""
 
     KEYWORDS = ("bio", "prix", "conservation", "livraison")
 
     def __init__(self) -> None:
         self.fail = False
+        self.not_configured = False
         self.calls: list[list[str]] = []
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
+        if self.not_configured:
+            raise EmbeddingNotConfiguredError("Le service d'embeddings n'est pas configuré.")
         if self.fail:
             raise EmbeddingUnavailableError("Le service d'embeddings est indisponible.")
         self.calls.append(texts)
@@ -157,6 +166,30 @@ def fake_embedder() -> Generator[FakeEmbeddingProvider, None, None]:
     app.dependency_overrides[get_embedding_provider] = lambda: fake
     yield fake
     app.dependency_overrides.pop(get_embedding_provider, None)
+
+
+RunIndexing = Callable[..., Awaitable[None]]
+
+
+@pytest.fixture
+def run_indexing(fake_embedder: FakeEmbeddingProvider) -> RunIndexing:
+    """Run the arq worker job directly (no Redis), as arq would call it."""
+
+    async def _run(content_id: uuid.UUID | str, job_try: int = 1) -> None:
+        ctx = {"session_factory": async_session, "embedder": fake_embedder, "job_try": job_try}
+        await index_training_content_job(ctx, str(content_id))
+
+    return _run
+
+
+def pdf_bytes(text: str | None) -> bytes:
+    """A one-page PDF; `None` gives a blank page (no text layer, like a scan)."""
+    pdf = FPDF()
+    pdf.add_page()
+    if text is not None:
+        pdf.set_font("Helvetica", size=12)
+        pdf.multi_cell(0, 10, text)
+    return bytes(pdf.output())
 
 
 async def _create_tenant(db: AsyncSession, name: str) -> Tenant:
