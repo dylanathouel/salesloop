@@ -9,50 +9,59 @@ import enum
 from sqlalchemy import Enum as SAEnum
 
 
-class UserRole(str, enum.Enum):
+class UserRole(enum.StrEnum):
     COMMERCIAL = "commercial"
     MANAGER = "manager"
     DIRECTION = "direction"
 
 
-class TenantPlan(str, enum.Enum):
+class TenantPlan(enum.StrEnum):
     TRIAL = "trial"
     STARTER = "starter"
     PRO = "pro"
     ENTERPRISE = "enterprise"
 
 
-class AgentType(str, enum.Enum):
+class AgentType(enum.StrEnum):
     COLLECTOR = "collector"
     TRAINER = "trainer"
 
 
-class ConversationStatus(str, enum.Enum):
+class ConversationStatus(enum.StrEnum):
     ACTIVE = "active"
     COMPLETED = "completed"
     ABANDONED = "abandoned"
 
 
-class MessageSender(str, enum.Enum):
+class MessageSender(enum.StrEnum):
     USER = "user"
     AGENT = "agent"
 
 
-class ReportPeriodType(str, enum.Enum):
+class ReportPeriodType(enum.StrEnum):
     DAILY = "daily"
     WEEKLY = "weekly"
     MONTHLY = "monthly"
 
 
-class DirectivePriority(str, enum.Enum):
+class DirectivePriority(enum.StrEnum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
 
 
-class DirectiveStatus(str, enum.Enum):
+class DirectiveStatus(enum.StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
+
+
+class IndexingStatus(enum.StrEnum):
+    """Lifecycle of a training document's background indexing."""
+
+    PENDING = "pending"  # queued, waiting for the worker (or for a retry)
+    PROCESSING = "processing"  # a worker is extracting / chunking / embedding it
+    INDEXED = "indexed"  # chunks embedded, usable by the RAG retrieval
+    FAILED = "failed"  # gave up: see indexing_error
 
 
 def db_enum(enum_cls: type[enum.Enum], name: str) -> SAEnum:

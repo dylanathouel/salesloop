@@ -93,7 +93,8 @@ async def update_user(
     """
     target = await _get_tenant_user(db, actor, user_id)
     changes = data.model_dump(exclude_unset=True)
-
+    if target.id == actor.id and changes.get("is_active") is False:
+        raise ForbiddenError("Vous ne pouvez pas désactiver votre propre compte")
     if actor.role == UserRole.MANAGER:
         if target.manager_id != actor.id:
             raise ForbiddenError("Accès limité aux membres de votre équipe")

@@ -14,6 +14,7 @@ from app.database import engine
 from app.routers import auth, conversations, directives, health, reports, training, users
 from app.services.llm.client import OpenRouterProvider
 from app.services.rag.embeddings import OpenAICompatibleEmbeddingProvider
+from app.services.task_queue import build_task_queue
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +34,10 @@ TAGS_METADATA = [
     {"name": "reports", "description": "Rapports périodiques générés par LLM (manager+)."},
     {
         "name": "training",
-        "description": "Contenus de formation (RAG) : upload texte/PDF, indexation.",
+        "description": (
+            "Contenus de formation (RAG) : upload texte/PDF, indexation en tâche de fond "
+            "(202 Accepted, suivre `indexing_status`)."
+        ),
     },
     {"name": "health", "description": "Disponibilité du service et de la base."},
 ]
@@ -44,9 +48,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     # Shared providers (and underlying HTTP clients) for the app lifetime
     app.state.llm_provider = OpenRouterProvider()
     app.state.embedding_provider = OpenAICompatibleEmbeddingProvider()
+    # Producer side of the background job queue (Redis connection opened lazily)
+    app.state.task_queue = build_task_queue()
     yield
     await app.state.llm_provider.aclose()
     await app.state.embedding_provider.aclose()
+    await app.state.task_queue.aclose()
     await engine.dispose()
 
 
@@ -61,6 +68,7 @@ def create_app() -> FastAPI:
 
     app.state.limiter = limiter
 
+    # permet la communication entre le front et le back
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,

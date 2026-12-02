@@ -20,8 +20,10 @@ import { EmptyState } from "../components/ui/EmptyState";
 import { Field, Input, Select, Textarea } from "../components/ui/Field";
 import { FileText, RefreshCw, Upload } from "../components/ui/icons";
 import { SkeletonRows } from "../components/ui/Skeleton";
+import { Spinner } from "../components/ui/Spinner";
 import { useToast } from "../components/ui/Toast";
 import { formatDate } from "../utils/format";
+import { INDEXING_STATUS_DISPLAY, isIndexing } from "../utils/training";
 
 const ROLE_LABELS: Record<UserRole, string> = {
   commercial: "Commercial",
@@ -237,7 +239,7 @@ function TrainingSection() {
     event.preventDefault();
     const onSuccess = () => {
       resetForm();
-      toast.success("Document ajouté");
+      toast.success("Document ajouté — indexation en cours");
     };
     const onError = (err: unknown) =>
       toast.error(err instanceof ApiError ? err.message : "Upload impossible");
@@ -252,10 +254,12 @@ function TrainingSection() {
     <section>
       <h2 className="text-lg font-semibold">Contenus de formation</h2>
       <p className="text-sm text-zinc-500 dark:text-zinc-400">
-        Ces documents alimentent l'agent d'entraînement de tes commerciaux (RAG). Un document{" "}
-        <span className="text-emerald-600 dark:text-emerald-400">indexé</span> est vectorisé et
-        utilisable par l'agent ; <span className="text-amber-600 dark:text-amber-400">non indexé</span>{" "}
-        signifie que l'indexation a échoué (service d'embeddings indisponible) — utilise « Réindexer ».
+        Ces documents alimentent l'agent d'entraînement de tes commerciaux (RAG). Après l'ajout,
+        l'indexation tourne en arrière-plan (<span className="text-blue-600 dark:text-blue-400">en cours</span>
+        , la liste se met à jour toute seule) ; un document{" "}
+        <span className="text-emerald-600 dark:text-emerald-400">prêt</span> est utilisable par l'agent.
+        En cas d'<span className="text-red-600 dark:text-red-400">échec</span>, la raison est affichée —
+        corrige-la puis utilise « Réindexer ».
       </p>
 
       <Card className="mt-3 p-4">
@@ -329,6 +333,8 @@ function TrainingItem({ doc }: { doc: TrainingContent }) {
   const [editing, setEditing] = useState(false);
   const [title, setTitle] = useState(doc.title);
   const [content, setContent] = useState(doc.raw_content);
+  const indexing = isIndexing(doc.indexing_status);
+  const statusDisplay = INDEXING_STATUS_DISPLAY[doc.indexing_status];
 
   function handleSave(event: FormEvent) {
     event.preventDefault();
@@ -353,13 +359,27 @@ function TrainingItem({ doc }: { doc: TrainingContent }) {
           <p className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
             {formatDate(doc.created_at)} · {doc.content_type.toUpperCase()} ·{" "}
             {doc.chunk_metadata.chunk_count ?? "?"} segment(s)
-            <Badge tone={doc.is_embedded ? "emerald" : "amber"}>
-              {doc.is_embedded ? "indexé" : "non indexé"}
+            <Badge tone={statusDisplay.tone}>
+              <span className="inline-flex items-center gap-1">
+                {indexing && <Spinner className="h-3 w-3" />}
+                {statusDisplay.label}
+              </span>
             </Badge>
           </p>
+          {doc.indexing_error && (
+            <p
+              className={
+                doc.indexing_status === "failed"
+                  ? "mt-1 text-xs text-red-600 dark:text-red-400"
+                  : "mt-1 text-xs text-amber-600 dark:text-amber-400"
+              }
+            >
+              {doc.indexing_error}
+            </p>
+          )}
         </div>
         <div className="flex shrink-0 gap-2">
-          {!doc.is_embedded && (
+          {doc.indexing_status === "failed" && (
             <Button
               variant="secondary"
               size="sm"
@@ -367,7 +387,7 @@ function TrainingItem({ doc }: { doc: TrainingContent }) {
               icon={<RefreshCw className="h-3.5 w-3.5" />}
               onClick={() =>
                 reindexMutation.mutate(doc.id, {
-                  onSuccess: () => toast.success("Document réindexé"),
+                  onSuccess: () => toast.success("Réindexation lancée"),
                   onError: (err) =>
                     toast.error(err instanceof ApiError ? err.message : "Réindexation impossible"),
                 })
@@ -379,6 +399,8 @@ function TrainingItem({ doc }: { doc: TrainingContent }) {
           <Button
             variant="secondary"
             size="sm"
+            disabled={indexing && !editing}
+            title={indexing ? "Indexation en cours" : undefined}
             onClick={() => {
               setTitle(doc.title);
               setContent(doc.raw_content);

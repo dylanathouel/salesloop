@@ -22,6 +22,10 @@ class Settings(BaseSettings):
     embedding_api_key: str = ""
     embedding_model: str = "text-embedding-3-small"
 
+    # Background jobs (arq over Redis): training document indexing
+    redis_url: str = "redis://localhost:6379/0"
+    indexing_max_tries: int = 5
+
     # HTTP
     cors_origins: str = "http://localhost:5173"
 

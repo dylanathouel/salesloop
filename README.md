@@ -20,13 +20,14 @@ Plateforme SaaS multi-tenant d'agents conversationnels IA pour équipes commerci
 | LLM | OpenRouter (modèle configurable via `OPENROUTER_MODEL`) |
 | Frontend | React 18 + TypeScript, Vite, TailwindCSS, TanStack Query |
 | RAG | pgvector + embeddings OpenAI-compatibles (configurable) |
+| Tâches de fond | Redis + arq (worker d'indexation des documents) |
 | Infra | Docker Compose, Makefile, GitHub Actions |
 
 ## Démarrage (3 commandes)
 
 ```bash
 cp .env.example .env   # puis renseigner OPENROUTER_API_KEY, JWT_SECRET, etc.
-make up                # postgres + backend + frontend (migrations au démarrage)
+make up                # postgres + redis + backend + worker + frontend (migrations au démarrage)
 make seed              # jeu de démo : tenant, comptes, debriefings, formation
 ```
 
@@ -45,7 +46,7 @@ Après `make seed`, connecte-toi (mot de passe commun : `demo1234`) :
 | `karim@demo.salesloop.fr` | commercial | ses propres conversations |
 
 > Les embeddings RAG nécessitent une `EMBEDDING_API_KEY` (endpoint compatible OpenAI).
-> Sans clé, les contenus de formation sont stockés non indexés ; réindexe-les depuis
+> Sans clé, l'indexation des contenus de formation échoue (`failed`) ; réindexe-les depuis
 > la page Admin une fois la clé renseignée. `make seed-fresh` réinitialise la démo.
 
 ### Configuration (`.env`)
@@ -54,6 +55,7 @@ Après `make seed`, connecte-toi (mot de passe commun : `demo1234`) :
 |---|---|
 | `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | accès LLM (agents, extraction, rapports) |
 | `EMBEDDING_API_KEY` / `EMBEDDING_BASE_URL` / `EMBEDDING_MODEL` | embeddings RAG (optionnel) |
+| `REDIS_URL` | file de tâches arq (indexation des documents en arrière-plan) |
 | `JWT_SECRET` | signature des tokens |
 | `CORS_ORIGINS` | origines autorisées (séparées par des virgules) |
 | `AUTH_RATE_LIMIT` | limite sur `/auth` (ex. `10/minute`) |
@@ -68,7 +70,15 @@ make lint          # ruff + mypy
 make format        # ruff format + fixes auto
 make migrate       # alembic upgrade head dans le conteneur
 make makemigration m="description"   # nouvelle migration autogénérée
+make logs-worker   # suivre le worker d'indexation (arq)
 ```
+
+### Tâches de fond (Redis + arq)
+
+L'indexation des documents de formation (extraction PDF → chunks → embeddings →
+pgvector) tourne dans un **worker** séparé : l'API dépose une tâche dans Redis et
+répond immédiatement ; le service `worker` (même image que `backend`, commande
+`arq app.worker.WorkerSettings`) la consomme.
 
 ## Architecture backend
 
@@ -108,8 +118,9 @@ sont réservées aux rôles manager/direction ; `training` à la direction.
 | GET | `/conversations/` | tous | Conversations visibles selon le rôle |
 | CRUD | `/directives/` | manager+ écriture | Consignes injectées dans le prompt du Collector |
 | POST | `/reports/generate` | manager+ | Synthèse LLM des conversations closes d'une période |
-| POST | `/training/` · `/training/upload` | direction | Ajout d'un contenu (texte ou PDF) |
-| PATCH/POST | `/training/{id}` · `/{id}/reindex` | direction | Édition · réindexation RAG |
+| POST | `/training/` · `/training/upload` | direction | Ajout d'un contenu (texte ou PDF) → **202**, indexé en tâche de fond |
+| GET | `/training/{id}` | manager+ | Document + `indexing_status` (`pending`/`processing`/`indexed`/`failed`) |
+| PATCH/POST | `/training/{id}` · `/{id}/reindex` | direction | Édition · réindexation RAG (via la file, 409 si déjà en cours) |
 | GET | `/health` | public | Disponibilité service + base |
 
 ## Rôles

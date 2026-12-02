@@ -17,6 +17,7 @@ import type {
   User,
   UserRole,
 } from "./types";
+import { trainingRefetchInterval } from "../utils/training";
 
 // --- Users -------------------------------------------------------------
 
@@ -190,6 +191,8 @@ export function useTrainingContents() {
   return useQuery({
     queryKey: ["training"],
     queryFn: () => api<TrainingContent[]>("/training/"),
+    // Simple polling while the worker indexes a document; stops by itself
+    refetchInterval: (query) => trainingRefetchInterval(query.state.data),
   });
 }
 

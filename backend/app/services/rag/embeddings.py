@@ -14,7 +14,7 @@ from fastapi import Request
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_exponential
 
 from app.config import settings
-from app.core.exceptions import EmbeddingUnavailableError
+from app.core.exceptions import EmbeddingNotConfiguredError, EmbeddingUnavailableError
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +26,8 @@ class EmbeddingProvider(ABC):
     async def embed(self, texts: list[str]) -> list[list[float]]:
         """Embed a batch of texts, preserving order.
 
-        Raises EmbeddingUnavailableError when the provider is unreachable
-        or not configured.
+        Raises EmbeddingUnavailableError when the provider is unreachable,
+        EmbeddingNotConfiguredError (a subclass) when it is not configured.
         """
 
 
@@ -44,9 +44,18 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         if not settings.embedding_api_key:
-            raise EmbeddingUnavailableError("Le service d'embeddings n'est pas configuré.")
+            raise EmbeddingNotConfiguredError("Le service d'embeddings n'est pas configuré.")
         try:
             data = await self._post_with_retry(texts)
+        except httpx.HTTPStatusError as exc:
+            # 4xx other than 429 (bad key, unknown model...): the provider
+            # refuses the request itself, retrying would give the same answer
+            code = exc.response.status_code
+            logger.error("Embedding provider rejected the request: HTTP %s", code)
+            raise EmbeddingNotConfiguredError(
+                f"Le service d'embeddings a refusé la requête (HTTP {code}) : "
+                "vérifie la configuration (clé EMBEDDING_API_KEY, modèle)."
+            ) from exc
         except (_RetryableEmbeddingError, httpx.HTTPError) as exc:
             logger.error("Embedding provider unavailable after retries: %s", exc)
             raise EmbeddingUnavailableError(

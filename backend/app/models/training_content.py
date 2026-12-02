@@ -2,11 +2,12 @@ import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, LargeBinary, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
+from app.models.enums import IndexingStatus, db_enum
 
 if TYPE_CHECKING:
     from app.models.tenant import Tenant
@@ -25,6 +26,17 @@ class TrainingContent(Base):
     content_type: Mapped[str] = mapped_column(String, nullable=False)
     chunk_metadata: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     is_embedded: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Background indexing (arq worker): status + user-facing error message
+    indexing_status: Mapped[IndexingStatus] = mapped_column(
+        db_enum(IndexingStatus, "indexing_status"),
+        nullable=False,
+        default=IndexingStatus.PENDING,
+        server_default=IndexingStatus.PENDING.value,
+    )
+    indexing_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Uploaded PDF kept until the worker extracts its text, then cleared.
+    # Deferred: never loaded by listings, only when explicitly accessed.
+    source_file: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     # Relations
