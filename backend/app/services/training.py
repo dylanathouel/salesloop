@@ -1,9 +1,10 @@
-"""Training content management: upload (text or PDF), chunking, embedding,
-edition, re-indexing, deletion.
+"""Training content management: upload (text or PDF), edition, re-indexing,
+deletion.
 
-If the embedding provider is down or not configured, uploads and edits still
-succeed: chunks are stored unembedded (is_embedded=False) and excluded from
-retrieval until re-indexed.
+Indexing (PDF text extraction, chunking, embeddings) runs in the background
+(services/indexing.py, executed by the arq worker): these functions only
+store the document as `pending` and enqueue its id. The document's
+`indexing_status` tells the client when it is ready.
 """
 
 import io
@@ -12,21 +13,28 @@ import uuid
 
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import EmbeddingUnavailableError, InvalidStateError, NotFoundError
+from app.core.exceptions import (
+    ConflictError,
+    InvalidStateError,
+    NotFoundError,
+    QueueUnavailableError,
+)
+from app.models.enums import IndexingStatus
 from app.models.training_chunk import TrainingChunk
 from app.models.training_content import TrainingContent
 from app.models.user import User
 from app.schemas.training import TrainingContentCreate, TrainingContentUpdate
-from app.services.rag.chunking import chunk_text
-from app.services.rag.embeddings import EmbeddingProvider
+from app.services.task_queue import TaskQueue
 
 logger = logging.getLogger(__name__)
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 MIN_TEXT_CHARS = 20
+
+INDEXING_IN_PROGRESS = (IndexingStatus.PENDING, IndexingStatus.PROCESSING)
 
 
 def extract_pdf_text(data: bytes) -> str:
@@ -44,18 +52,6 @@ def extract_pdf_text(data: bytes) -> str:
             "Copie le contenu en texte ou utilise un PDF avec du texte."
         )
     return text
-
-
-async def _chunk_and_embed(
-    embedder: EmbeddingProvider, text: str
-) -> tuple[list[str], list[list[float]] | None]:
-    """Chunk a document and try to embed it; None embeddings = degraded."""
-    chunks = chunk_text(text)
-    try:
-        return chunks, await embedder.embed(chunks)
-    except EmbeddingUnavailableError as exc:
-        logger.warning("Embeddings unavailable, storing content unembedded: %s", exc.message)
-        return chunks, None
 
 
 def make_chunks(
@@ -82,89 +78,120 @@ async def _get_tenant_content(
     return content
 
 
-async def create_training_content(
-    db: AsyncSession,
-    embedder: EmbeddingProvider,
-    actor: User,
-    data: TrainingContentCreate,
-) -> TrainingContent:
-    """Store a training document: chunk it, then try to embed the chunks."""
-    chunks, embeddings = await _chunk_and_embed(embedder, data.content)
+def _reset_for_indexing(content: TrainingContent) -> None:
+    content.indexing_status = IndexingStatus.PENDING
+    content.indexing_error = None
+    content.is_embedded = False
 
+
+def _ensure_not_indexing(content: TrainingContent) -> None:
+    """One indexing at a time: a running job must not overwrite a newer edit."""
+    if content.indexing_status in INDEXING_IN_PROGRESS:
+        raise ConflictError("Une indexation est déjà en cours pour ce document")
+
+
+async def _schedule_indexing(db: AsyncSession, queue: TaskQueue, content: TrainingContent) -> None:
+    """Enqueue the indexing job. Must be called AFTER the commit: otherwise the
+    worker could pick the job before the row is visible in the database.
+
+    If the queue is down, the document is marked `failed` (re-indexable)
+    and the error propagates as a 503.
+    """
+    try:
+        await queue.enqueue_indexing(content.id)
+    except QueueUnavailableError:
+        content.indexing_status = IndexingStatus.FAILED
+        content.indexing_error = (
+            "Indexation non planifiée (file de traitement indisponible) : utilise Réindexer."
+        )
+        await db.commit()
+        raise
+
+
+async def _create_and_schedule(
+    db: AsyncSession, queue: TaskQueue, content: TrainingContent
+) -> TrainingContent:
+    _reset_for_indexing(content)
+    db.add(content)
+    await db.commit()
+    await db.refresh(content)
+    await _schedule_indexing(db, queue, content)
+    return content
+
+
+async def create_training_content(
+    db: AsyncSession, queue: TaskQueue, actor: User, data: TrainingContentCreate
+) -> TrainingContent:
+    """Store a text document as `pending` and enqueue its indexing."""
     content = TrainingContent(
         tenant_id=actor.tenant_id,
         title=data.title,
         raw_content=data.content,
         content_type=data.content_type,
-        is_embedded=embeddings is not None,
-        chunk_metadata={"chunk_count": len(chunks)},
+        chunk_metadata={},
     )
-    db.add(content)
-    await db.flush()
+    return await _create_and_schedule(db, queue, content)
 
-    for chunk in make_chunks(content.id, chunks, embeddings):
-        db.add(chunk)
 
-    await db.commit()
-    await db.refresh(content)
-    return content
+async def create_training_pdf(
+    db: AsyncSession, queue: TaskQueue, actor: User, title: str, pdf: bytes
+) -> TrainingContent:
+    """Store an uploaded PDF as `pending`; the worker extracts its text."""
+    content = TrainingContent(
+        tenant_id=actor.tenant_id,
+        title=title,
+        raw_content="",  # filled by the worker once the text is extracted
+        content_type="pdf",
+        source_file=pdf,
+        chunk_metadata={},
+    )
+    return await _create_and_schedule(db, queue, content)
+
+
+async def get_training_content(
+    db: AsyncSession, actor: User, content_id: uuid.UUID
+) -> TrainingContent:
+    return await _get_tenant_content(db, actor, content_id)
 
 
 async def update_training_content(
     db: AsyncSession,
-    embedder: EmbeddingProvider,
+    queue: TaskQueue,
     actor: User,
     content_id: uuid.UUID,
     data: TrainingContentUpdate,
 ) -> TrainingContent:
-    """Edit a document; a content change rebuilds chunks and embeddings."""
+    """Edit a document; a content change re-indexes it in the background."""
     content = await _get_tenant_content(db, actor, content_id)
 
     if data.title is not None:
         content.title = data.title
 
-    if data.content is not None and data.content != content.raw_content:
-        chunks, embeddings = await _chunk_and_embed(embedder, data.content)
-        await db.execute(
-            delete(TrainingChunk).where(TrainingChunk.training_content_id == content.id)
-        )
-        for chunk in make_chunks(content.id, chunks, embeddings):
-            db.add(chunk)
-        content.raw_content = data.content
-        content.is_embedded = embeddings is not None
-        content.chunk_metadata = {"chunk_count": len(chunks)}
+    new_text = data.content
+    content_changed = new_text is not None and new_text != content.raw_content
+    if new_text is not None and content_changed:
+        _ensure_not_indexing(content)
+        content.raw_content = new_text
+        content.source_file = None  # the edited text supersedes the original PDF
+        _reset_for_indexing(content)
 
     await db.commit()
     await db.refresh(content)
+    if content_changed:
+        await _schedule_indexing(db, queue, content)
     return content
 
 
 async def reindex_training_content(
-    db: AsyncSession,
-    embedder: EmbeddingProvider,
-    actor: User,
-    content_id: uuid.UUID,
+    db: AsyncSession, queue: TaskQueue, actor: User, content_id: uuid.UUID
 ) -> TrainingContent:
-    """Re-embed the existing chunks of a document (e.g. uploaded while the
-    embedding provider was down). Raises a clean 503 if it is still down."""
+    """Re-run the indexing (e.g. after a failure): back to `pending`, enqueued."""
     content = await _get_tenant_content(db, actor, content_id)
-
-    result = await db.execute(
-        select(TrainingChunk)
-        .where(TrainingChunk.training_content_id == content.id)
-        .order_by(TrainingChunk.chunk_index)
-    )
-    chunks = list(result.scalars().all())
-    if not chunks:
-        raise InvalidStateError("Ce document n'a aucun segment à indexer")
-
-    embeddings = await embedder.embed([chunk.chunk_text for chunk in chunks])
-    for chunk, embedding in zip(chunks, embeddings, strict=True):
-        chunk.embedding = embedding
-    content.is_embedded = True
-
+    _ensure_not_indexing(content)
+    _reset_for_indexing(content)
     await db.commit()
     await db.refresh(content)
+    await _schedule_indexing(db, queue, content)
     return content
 
 

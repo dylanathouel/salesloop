@@ -27,6 +27,7 @@ from app.config import settings
 from app.database import async_session
 from app.services import indexing
 from app.services.rag.embeddings import OpenAICompatibleEmbeddingProvider
+from app.services.task_queue import INDEX_TRAINING_CONTENT_JOB
 
 logger = logging.getLogger(__name__)
 
@@ -97,7 +98,7 @@ async def shutdown(ctx: dict[str, Any]) -> None:
 class WorkerSettings:
     """Read by the `arq` CLI."""
 
-    functions = [func(index_training_content, name=indexing.INDEX_TRAINING_CONTENT_JOB)]
+    functions = [func(index_training_content, name=INDEX_TRAINING_CONTENT_JOB)]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = RedisSettings.from_dsn(settings.redis_url)

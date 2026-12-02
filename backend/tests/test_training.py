@@ -1,12 +1,14 @@
-"""Training content upload: chunking, embedding, permissions, isolation."""
+"""Training content upload: background indexing, permissions, isolation."""
 
 import httpx
+import pytest
 from app.models.training_chunk import TrainingChunk
 from app.models.user import User
+from arq import Retry
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.conftest import FakeEmbeddingProvider, auth_headers
+from tests.conftest import FakeEmbeddingProvider, FakeTaskQueue, RunIndexing, auth_headers
 
 DOC = {
     "title": "Gamme bio",
@@ -17,52 +19,73 @@ DOC = {
 }
 
 
-async def test_direction_uploads_content_chunked_and_embedded(
-    client: httpx.AsyncClient, direction: User, db: AsyncSession
+async def test_upload_is_accepted_then_indexed_by_worker(
+    client: httpx.AsyncClient,
+    direction: User,
+    db: AsyncSession,
+    fake_queue: FakeTaskQueue,
+    run_indexing: RunIndexing,
 ) -> None:
     response = await client.post("/training/", json=DOC, headers=auth_headers(direction))
-    assert response.status_code == 201
+    assert response.status_code == 202
     body = response.json()
-    assert body["is_embedded"] is True
-    assert body["chunk_metadata"]["chunk_count"] >= 1
+    assert body["indexing_status"] == "pending"
+    assert body["is_embedded"] is False
+    assert [str(i) for i in fake_queue.enqueued] == [body["id"]]  # only the id travels
+    assert (await db.execute(select(TrainingChunk))).scalars().all() == []
 
-    result = await db.execute(select(TrainingChunk))
-    chunks = result.scalars().all()
-    assert len(chunks) == body["chunk_metadata"]["chunk_count"]
+    await run_indexing(body["id"])
+
+    status = await client.get(f"/training/{body['id']}", headers=auth_headers(direction))
+    assert status.json()["indexing_status"] == "indexed"
+    assert status.json()["is_embedded"] is True
+    chunks = (await db.execute(select(TrainingChunk))).scalars().all()
+    assert len(chunks) == status.json()["chunk_metadata"]["chunk_count"] >= 1
     assert all(c.embedding is not None for c in chunks)
 
 
-async def test_upload_degrades_when_embeddings_down(
+async def test_upload_accepted_when_embeddings_down_and_retried(
     client: httpx.AsyncClient,
     direction: User,
     db: AsyncSession,
     fake_embedder: FakeEmbeddingProvider,
+    run_indexing: RunIndexing,
 ) -> None:
     fake_embedder.fail = True
     response = await client.post("/training/", json=DOC, headers=auth_headers(direction))
-    assert response.status_code == 201
-    assert response.json()["is_embedded"] is False
+    assert response.status_code == 202  # the API no longer calls the embeddings
 
-    result = await db.execute(select(TrainingChunk))
-    assert all(c.embedding is None for c in result.scalars().all())
+    with pytest.raises(Retry):
+        await run_indexing(response.json()["id"])
+
+    status = await client.get(f"/training/{response.json()['id']}", headers=auth_headers(direction))
+    assert status.json()["indexing_status"] == "pending"
+    assert (await db.execute(select(TrainingChunk))).scalars().all() == []
 
 
 async def test_upload_reserved_to_direction(
-    client: httpx.AsyncClient, manager: User, commercial: User
+    client: httpx.AsyncClient, manager: User, commercial: User, fake_queue: FakeTaskQueue
 ) -> None:
     for user in (manager, commercial):
         response = await client.post("/training/", json=DOC, headers=auth_headers(user))
         assert response.status_code == 403
+    assert fake_queue.enqueued == []
 
 
 async def test_listing_and_delete(
-    client: httpx.AsyncClient, direction: User, manager: User, db: AsyncSession
+    client: httpx.AsyncClient,
+    direction: User,
+    manager: User,
+    db: AsyncSession,
+    run_indexing: RunIndexing,
 ) -> None:
     created = await client.post("/training/", json=DOC, headers=auth_headers(direction))
     content_id = created.json()["id"]
+    await run_indexing(content_id)
 
     listing = await client.get("/training/", headers=auth_headers(manager))
     assert [c["id"] for c in listing.json()] == [content_id]
+    assert listing.json()[0]["indexing_status"] == "indexed"
 
     delete = await client.delete(f"/training/{content_id}", headers=auth_headers(direction))
     assert delete.status_code == 204

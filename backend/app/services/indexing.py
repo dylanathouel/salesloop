@@ -40,9 +40,6 @@ from app.services.training import extract_pdf_text, make_chunks
 
 logger = logging.getLogger(__name__)
 
-# arq job name, shared by the producer (API) and the consumer (worker)
-INDEX_TRAINING_CONTENT_JOB = "index_training_content"
-
 SessionFactory = async_sessionmaker[AsyncSession]
 
 

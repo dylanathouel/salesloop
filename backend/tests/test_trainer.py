@@ -10,7 +10,7 @@ from app.models.enums import AgentType, ConversationStatus
 from app.models.user import User
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.conftest import FakeEmbeddingProvider, FakeLLMProvider, auth_headers
+from tests.conftest import FakeEmbeddingProvider, FakeLLMProvider, RunIndexing, auth_headers
 
 BIO_DOC = {
     "title": "Gamme bio",
@@ -73,9 +73,15 @@ async def test_trainer_reply_includes_tenant_scoped_rag_context(
     commercial: User,
     other_tenant_direction: User,
     fake_llm: FakeLLMProvider,
+    run_indexing: RunIndexing,
 ) -> None:
-    await client.post("/training/", json=BIO_DOC, headers=auth_headers(direction))
-    await client.post("/training/", json=TENANT_B_DOC, headers=auth_headers(other_tenant_direction))
+    doc_a = await client.post("/training/", json=BIO_DOC, headers=auth_headers(direction))
+    doc_b = await client.post(
+        "/training/", json=TENANT_B_DOC, headers=auth_headers(other_tenant_direction)
+    )
+    # Indexing happens in the background worker: run it for both documents
+    await run_indexing(doc_a.json()["id"])
+    await run_indexing(doc_b.json()["id"])
 
     conversation_id = await _start_trainer_conversation(client, commercial)
     response = await client.post(
@@ -98,8 +104,10 @@ async def test_trainer_coaches_without_context_when_embeddings_down(
     commercial: User,
     fake_llm: FakeLLMProvider,
     fake_embedder: FakeEmbeddingProvider,
+    run_indexing: RunIndexing,
 ) -> None:
-    await client.post("/training/", json=BIO_DOC, headers=auth_headers(direction))
+    doc = await client.post("/training/", json=BIO_DOC, headers=auth_headers(direction))
+    await run_indexing(doc.json()["id"])
     conversation_id = await _start_trainer_conversation(client, commercial)
 
     fake_embedder.fail = True

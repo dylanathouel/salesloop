@@ -37,6 +37,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent
 from app.core.exceptions import (  # noqa: E402
     EmbeddingNotConfiguredError,
     EmbeddingUnavailableError,
+    QueueUnavailableError,
 )
 from app.core.security import create_access_token, hash_password  # noqa: E402
 from app.database import async_session, engine  # noqa: E402
@@ -47,6 +48,7 @@ from app.models.user import User  # noqa: E402
 from app.services.llm.base import LLMMessage, LLMProvider, LLMResult  # noqa: E402
 from app.services.llm.dependency import get_llm_provider  # noqa: E402
 from app.services.rag.embeddings import EmbeddingProvider, get_embedding_provider  # noqa: E402
+from app.services.task_queue import TaskQueue, get_task_queue  # noqa: E402
 from app.worker import index_training_content as index_training_content_job  # noqa: E402
 
 TEST_PASSWORD = "password123"
@@ -166,6 +168,29 @@ def fake_embedder() -> Generator[FakeEmbeddingProvider, None, None]:
     app.dependency_overrides[get_embedding_provider] = lambda: fake
     yield fake
     app.dependency_overrides.pop(get_embedding_provider, None)
+
+
+class FakeTaskQueue(TaskQueue):
+    """Records enqueued document ids instead of talking to Redis.
+    Set `fail = True` to simulate Redis being unreachable."""
+
+    def __init__(self) -> None:
+        self.fail = False
+        self.enqueued: list[uuid.UUID] = []
+
+    async def enqueue_indexing(self, content_id: uuid.UUID) -> None:
+        if self.fail:
+            raise QueueUnavailableError("La file de traitement est momentanément indisponible.")
+        self.enqueued.append(content_id)
+
+
+@pytest.fixture(autouse=True)
+def fake_queue() -> Generator[FakeTaskQueue, None, None]:
+    """Always active: no test needs a real Redis."""
+    fake = FakeTaskQueue()
+    app.dependency_overrides[get_task_queue] = lambda: fake
+    yield fake
+    app.dependency_overrides.pop(get_task_queue, None)
 
 
 RunIndexing = Callable[..., Awaitable[None]]

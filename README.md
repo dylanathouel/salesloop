@@ -46,7 +46,7 @@ Après `make seed`, connecte-toi (mot de passe commun : `demo1234`) :
 | `karim@demo.salesloop.fr` | commercial | ses propres conversations |
 
 > Les embeddings RAG nécessitent une `EMBEDDING_API_KEY` (endpoint compatible OpenAI).
-> Sans clé, les contenus de formation sont stockés non indexés ; réindexe-les depuis
+> Sans clé, l'indexation des contenus de formation échoue (`failed`) ; réindexe-les depuis
 > la page Admin une fois la clé renseignée. `make seed-fresh` réinitialise la démo.
 
 ### Configuration (`.env`)
@@ -118,8 +118,9 @@ sont réservées aux rôles manager/direction ; `training` à la direction.
 | GET | `/conversations/` | tous | Conversations visibles selon le rôle |
 | CRUD | `/directives/` | manager+ écriture | Consignes injectées dans le prompt du Collector |
 | POST | `/reports/generate` | manager+ | Synthèse LLM des conversations closes d'une période |
-| POST | `/training/` · `/training/upload` | direction | Ajout d'un contenu (texte ou PDF) |
-| PATCH/POST | `/training/{id}` · `/{id}/reindex` | direction | Édition · réindexation RAG |
+| POST | `/training/` · `/training/upload` | direction | Ajout d'un contenu (texte ou PDF) → **202**, indexé en tâche de fond |
+| GET | `/training/{id}` | manager+ | Document + `indexing_status` (`pending`/`processing`/`indexed`/`failed`) |
+| PATCH/POST | `/training/{id}` · `/{id}/reindex` | direction | Édition · réindexation RAG (via la file, 409 si déjà en cours) |
 | GET | `/health` | public | Disponibilité service + base |
 
 ## Rôles

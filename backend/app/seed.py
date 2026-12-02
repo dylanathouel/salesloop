@@ -3,8 +3,9 @@ directives and training content.
 
 Deterministic and LLM-free: conversation messages and their extracted data
 are written by hand, so seeding is fast, reproducible and needs no API key.
-Training content is embedded through the real provider when EMBEDDING_API_KEY
-is set, and stored unembedded otherwise (re-index later from the admin page).
+Training content is indexed directly (same code as the background worker, no
+Redis needed) through the real provider when EMBEDDING_API_KEY is set; without
+a key it ends up `failed` (re-index later from the admin page).
 
 Usage:
     python -m app.seed            # no-op if the demo tenant already exists
@@ -30,9 +31,9 @@ from app.models.enums import (
 )
 from app.models.message import Message
 from app.models.tenant import Tenant
+from app.models.training_content import TrainingContent
 from app.models.user import User
-from app.schemas.training import TrainingContentCreate
-from app.services import training as training_service
+from app.services import indexing
 from app.services.rag.embeddings import OpenAICompatibleEmbeddingProvider
 
 DEMO_PASSWORD = "demo1234"
@@ -279,15 +280,35 @@ async def seed() -> None:
 
         await db.commit()
 
-    # Training content: embedded via the real provider if a key is configured
+    # Training content: stored `pending`, then indexed in-process with the
+    # worker's own pipeline (embedded via the real provider if a key is set)
+    async with async_session() as db:
+        result = await db.execute(select(User).where(User.email == DIRECTION_EMAIL))
+        direction = result.scalar_one()
+        documents = [
+            TrainingContent(
+                tenant_id=direction.tenant_id,
+                title=title,
+                raw_content=content,
+                content_type="text",
+                chunk_metadata={},
+            )
+            for title, content in TRAINING
+        ]
+        db.add_all(documents)
+        await db.commit()
+        document_ids = [document.id for document in documents]
+
     embedder = OpenAICompatibleEmbeddingProvider()
     try:
-        async with async_session() as db:
-            result = await db.execute(select(User).where(User.email == DIRECTION_EMAIL))
-            direction = result.scalar_one()
-            for title, content in TRAINING:
-                await training_service.create_training_content(
-                    db, embedder, direction, TrainingContentCreate(title=title, content=content)
+        for document_id in document_ids:
+            try:
+                await indexing.index_training_content(async_session, embedder, document_id)
+            except indexing.TransientIndexingError:
+                await indexing.mark_failed(
+                    async_session,
+                    document_id,
+                    "Service d'embeddings indisponible pendant le seed : utilise Réindexer.",
                 )
     finally:
         await embedder.aclose()
