@@ -55,6 +55,15 @@ class DirectiveStatus(enum.StrEnum):
     ARCHIVED = "archived"
 
 
+class IndexingStatus(enum.StrEnum):
+    """Lifecycle of a training document's background indexing."""
+
+    PENDING = "pending"  # queued, waiting for the worker (or for a retry)
+    PROCESSING = "processing"  # a worker is extracting / chunking / embedding it
+    INDEXED = "indexed"  # chunks embedded, usable by the RAG retrieval
+    FAILED = "failed"  # gave up: see indexing_error
+
+
 def db_enum(enum_cls: type[enum.Enum], name: str) -> SAEnum:
     """Map a Python enum to a VARCHAR column (values, not member names)."""
     return SAEnum(
