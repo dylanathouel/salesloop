@@ -47,6 +47,15 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             raise EmbeddingNotConfiguredError("Le service d'embeddings n'est pas configuré.")
         try:
             data = await self._post_with_retry(texts)
+        except httpx.HTTPStatusError as exc:
+            # 4xx other than 429 (bad key, unknown model...): the provider
+            # refuses the request itself, retrying would give the same answer
+            code = exc.response.status_code
+            logger.error("Embedding provider rejected the request: HTTP %s", code)
+            raise EmbeddingNotConfiguredError(
+                f"Le service d'embeddings a refusé la requête (HTTP {code}) : "
+                "vérifie la configuration (clé EMBEDDING_API_KEY, modèle)."
+            ) from exc
         except (_RetryableEmbeddingError, httpx.HTTPError) as exc:
             logger.error("Embedding provider unavailable after retries: %s", exc)
             raise EmbeddingUnavailableError(

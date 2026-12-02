@@ -47,7 +47,8 @@ class EmbeddingUnavailableError(AppError):
 
 
 class EmbeddingNotConfiguredError(EmbeddingUnavailableError):
-    """No embedding API key: a configuration problem, retrying is pointless.
+    """Configuration problem (missing or rejected API key, unknown model...):
+    retrying is pointless.
 
     Subclass of EmbeddingUnavailableError so existing callers that degrade
     on any embedding outage (trainer retrieval) keep working unchanged.

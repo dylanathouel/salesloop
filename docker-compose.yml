@@ -71,9 +71,11 @@ services:
 
   worker:
     # Same image, env and code as the backend: only the process differs.
-    # Runs the background jobs (training document indexing); --watch reloads on code change.
+    # Runs the background jobs (training document indexing). In dev, watchfiles
+    # restarts the whole process on code change (arq's own --watch only restarts
+    # its loop and keeps the old code in memory).
     <<: *backend-common
-    command: arq app.worker.WorkerSettings --watch app
+    command: watchfiles --filter python "arq app.worker.WorkerSettings" app
 
   frontend:
     image: node:22-alpine
