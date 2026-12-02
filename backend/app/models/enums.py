@@ -9,48 +9,48 @@ import enum
 from sqlalchemy import Enum as SAEnum
 
 
-class UserRole(str, enum.Enum):
+class UserRole(enum.StrEnum):
     COMMERCIAL = "commercial"
     MANAGER = "manager"
     DIRECTION = "direction"
 
 
-class TenantPlan(str, enum.Enum):
+class TenantPlan(enum.StrEnum):
     TRIAL = "trial"
     STARTER = "starter"
     PRO = "pro"
     ENTERPRISE = "enterprise"
 
 
-class AgentType(str, enum.Enum):
+class AgentType(enum.StrEnum):
     COLLECTOR = "collector"
     TRAINER = "trainer"
 
 
-class ConversationStatus(str, enum.Enum):
+class ConversationStatus(enum.StrEnum):
     ACTIVE = "active"
     COMPLETED = "completed"
     ABANDONED = "abandoned"
 
 
-class MessageSender(str, enum.Enum):
+class MessageSender(enum.StrEnum):
     USER = "user"
     AGENT = "agent"
 
 
-class ReportPeriodType(str, enum.Enum):
+class ReportPeriodType(enum.StrEnum):
     DAILY = "daily"
     WEEKLY = "weekly"
     MONTHLY = "monthly"
 
 
-class DirectivePriority(str, enum.Enum):
+class DirectivePriority(enum.StrEnum):
     LOW = "low"
     MEDIUM = "medium"
     HIGH = "high"
 
 
-class DirectiveStatus(str, enum.Enum):
+class DirectiveStatus(enum.StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
 

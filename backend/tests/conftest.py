@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 import uuid
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
 
 import httpx
@@ -122,7 +122,7 @@ class FakeLLMProvider(LLMProvider):
 
 
 @pytest.fixture
-def fake_llm() -> AsyncGenerator[FakeLLMProvider, None]:
+def fake_llm() -> Generator[FakeLLMProvider, None, None]:
     fake = FakeLLMProvider()
     app.dependency_overrides[get_llm_provider] = lambda: fake
     yield fake
@@ -151,7 +151,7 @@ class FakeEmbeddingProvider(EmbeddingProvider):
 
 
 @pytest.fixture(autouse=True)
-def fake_embedder() -> AsyncGenerator[FakeEmbeddingProvider, None]:
+def fake_embedder() -> Generator[FakeEmbeddingProvider, None, None]:
     """Always active: endpoints resolve the embedding dependency eagerly."""
     fake = FakeEmbeddingProvider()
     app.dependency_overrides[get_embedding_provider] = lambda: fake

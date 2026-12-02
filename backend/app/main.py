@@ -61,6 +61,7 @@ def create_app() -> FastAPI:
 
     app.state.limiter = limiter
 
+    # permet la communication entre le front et le back
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origins_list,

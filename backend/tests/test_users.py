@@ -79,6 +79,13 @@ async def test_attachment_must_target_a_manager(
     assert response.status_code == 403
 
 
+async def test_direction_cannot_deactivate_themselves(client: httpx.AsyncClient, direction: User):
+    own = await client.patch(
+        f"/users/{direction.id}", json={"is_active": False}, headers=auth_headers(direction)
+    )
+    assert own.status_code == 403
+
+
 async def test_manager_deactivates_own_team_member_only(
     client: httpx.AsyncClient, manager: User, team_commercial: User, commercial: User
 ) -> None:

@@ -157,6 +157,9 @@ async def send_message(
     conversation = await get_scoped_conversation(db, current_user, conversation_id)
     _require_owner(conversation, current_user)
 
+    if conversation.status != ConversationStatus.ACTIVE:
+        raise InvalidStateError("Conversation cloturee, impossible d envoie un message")
+
     user_message = Message(
         conversation_id=conversation.id,
         sender=MessageSender.USER,
