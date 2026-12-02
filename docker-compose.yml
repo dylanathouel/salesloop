@@ -1,3 +1,31 @@
+# Shared by `backend` and `worker`: same build/image, same env, same code.
+x-backend-env: &backend-env
+  DATABASE_URL: postgresql+asyncpg://${DB_USER:-salesloop}:${DB_PASSWORD:-salesloop_dev_2026}@db:5432/${DB_NAME:-salesloop}
+  REDIS_URL: redis://redis:6379/0
+  JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me-in-production}
+  JWT_ALGORITHM: HS256
+  JWT_EXPIRE_MINUTES: 1440
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+  OPENROUTER_MODEL: ${OPENROUTER_MODEL}
+  EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
+  EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+  CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
+
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+    dockerfile: Dockerfile
+  image: salesloop-backend:dev
+  environment: *backend-env
+  volumes:
+    - ./backend:/app
+  depends_on:
+    db:
+      condition: service_healthy
+    redis:
+      condition: service_healthy
+
 services:
   db:
     # pgvector official image (Debian, multi-arch) — needed for the RAG layer
@@ -22,30 +50,30 @@ services:
       - "8080:8080"
     depends_on:
       - db
+  redis:
+    # Message broker between the API (producer) and the arq worker (consumer).
+    # Official multi-arch image (arm64 OK).
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
+    <<: *backend-common
     ports:
       - "8000:8000"
-    environment:
-      DATABASE_URL: postgresql+asyncpg://${DB_USER:-salesloop}:${DB_PASSWORD:-salesloop_dev_2026}@db:5432/${DB_NAME:-salesloop}
-      JWT_SECRET: ${JWT_SECRET:-dev-secret-change-me-in-production}
-      JWT_ALGORITHM: HS256
-      JWT_EXPIRE_MINUTES: 1440
-      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
-      OPENROUTER_MODEL: ${OPENROUTER_MODEL}
-      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://api.openai.com/v1}
-      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-}
-      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
-      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
-    volumes:
-      - ./backend:/app
     # Apply migrations then start the dev server with hot reload
     command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
-    depends_on:
-      db:
-        condition: service_healthy
+
+  worker:
+    # Same image, env and code as the backend: only the process differs.
+    # Runs the background jobs (training document indexing); --watch reloads on code change.
+    <<: *backend-common
+    command: arq app.worker.WorkerSettings --watch app
 
   frontend:
     image: node:22-alpine

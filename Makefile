@@ -1,7 +1,7 @@
 # Common commands for SalesLoop AI. Backend tooling (test/lint) runs locally:
 # create a venv with `make venv` first.
 
-.PHONY: up down logs migrate makemigration seed seed-fresh test test-frontend lint format venv
+.PHONY: up down logs logs-worker migrate makemigration seed seed-fresh test test-frontend lint format venv
 
 up:
 	docker compose up -d --build
@@ -11,6 +11,10 @@ down:
 
 logs:
 	docker compose logs -f backend
+
+# Background jobs (training document indexing)
+logs-worker:
+	docker compose logs -f worker
 
 migrate:
 	docker compose exec backend alembic upgrade head
